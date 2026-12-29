@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Семейный альбом</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive, noimageindex">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<script>
+try {
+  const theme = localStorage.getItem('family-theme');
+  if (['light','dark'].includes(theme)) document.documentElement.dataset.theme = theme;
+} catch {}
+</script>
+<style data-login>
+:root {color-scheme:light;--paper:#fbfaf6;--ink:#232a27;--muted:#55605b;--button:#8b263e;--line:#b9b8ac;--bad:#94263f}
+html[data-theme=dark] {color-scheme:dark;--paper:#212523;--ink:#f5f4ef;--muted:#c2cac4;--button:#88374a;--line:#6d7a72;--bad:#eab4ad}
+@media(prefers-color-scheme:dark){html:not([data-theme=light]) {color-scheme:dark;--paper:#212523;--ink:#f5f4ef;--muted:#c2cac4;--button:#88374a;--line:#6d7a72;--bad:#eab4ad}}
+* {box-sizing:border-box}
+body {margin:0;background:var(--paper);color:var(--ink);font:1.125rem/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+#login {min-height:100vh;min-height:100svh;display:grid;align-content:center;max-width:27rem;margin:auto;padding:32px 24px}
+#login h1 {font:500 2.4rem/1.1 Georgia,'Times New Roman',serif;letter-spacing:-.02em;margin:0 0 12px}
+#login p {margin:0 0 24px;color:var(--muted)}
+#login label {display:block;font-weight:600;margin-bottom:8px}
+#login input[type=text] {width:100%;font:inherit;font-size:1.2rem;padding:14px 16px;border:1.5px solid var(--line);border-radius:8px;background:transparent;color:inherit}
+#login input[type=text]:focus-visible,#login button:focus-visible {outline:3px solid var(--button);outline-offset:2px}
+#login .keep {display:flex;gap:12px;align-items:center;font-weight:400;margin:18px 0 22px;min-height:32px}
+#login .keep input {width:22px;height:22px;accent-color:var(--button);flex:none}
+#login button {width:100%;min-height:54px;border:0;border-radius:8px;background:var(--button);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+#login button[disabled] {opacity:.65;cursor:default}
+#problem {min-height:3em;margin:16px 0 0!important;color:var(--bad)!important}
+</style>
+</head>
+<body>
+<form id="login" autocomplete="off">
+  <h1>Семейный альбом</h1>
+  <p>Он только для родных. Пароль есть в сообщении со ссылкой.</p>
+  <label for="word">Пароль</label>
+  <input type="text" id="word" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" required>
+  <label class="keep"><input type="checkbox" id="keep" checked>Запомнить на этом телефоне</label>
+  <button id="open">Открыть альбом</button>
+  <p id="problem" role="alert"></p>
+</form>
+<script>
+(() => {
+const box = {"salt": "KPbpb5GNssFx325+4sRBhg==", "rounds": 600000, "book": "a/book.bin"};
+const el = id => document.getElementById(id), KEY = 'album-key';
+const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const text = b => btoa(String.fromCharCode(...new Uint8Array(b)));
+// Заглавные буквы, «ё», дефисы и лишние пробелы на пароль не влияют.
+const tidy = s => s.normalize('NFC').toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim();
+const get = async name => {
+  const r = await fetch(name, {cache:name === box.book ? 'no-cache' : 'default'});
+  if (!r.ok) throw Error('net');
+  return new Uint8Array(await r.arrayBuffer());
+};
+const importKey = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+const open = (key, b) => crypto.subtle.decrypt({name:'AES-GCM', iv:b.subarray(0,12)}, key, b.subarray(12));
+async function derive(word) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(tidy(word)), 'PBKDF2', false, ['deriveBits']);
+  return crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt:bytes(box.salt), iterations:box.rounds}, base, 256);
+}
+let sealed;
+async function enter(raw) {
+  const key = await importKey(raw);
+  sealed ??= await get(box.book);
+  let plain;
+  try {plain = await open(key, sealed)} catch {throw Error('word')}
+  show(key, JSON.parse(new TextDecoder().decode(plain)));
+}
+function show(key, book) {
+  const ready = new Map(), waiting = new Map();
+  const picture = name => {
+    if (!waiting.has(name)) waiting.set(name, get(book.files[name]).then(b => open(key, b)).then(b => {
+      const url = URL.createObjectURL(new Blob([b], {type:'image/webp'}));
+      ready.set(name, url);
+      return url;
+    }).catch(e => {waiting.delete(name); throw e}));
+    return waiting.get(name);
+  };
+  const fill = node => picture(node.dataset.sealed).then(url => {
+    node.setAttribute(node.localName === 'img' ? 'src' : 'href', url);
+    node.removeAttribute('data-sealed');
+  }).catch(() => {});
+  const near = new IntersectionObserver(rows => rows.forEach(r => {
+    if (r.isIntersecting) {near.unobserve(r.target); fill(r.target)}
+  }), {rootMargin:'900px 400px'});
+  const watch = node => node.localName === 'img' ? near.observe(node) : fill(node);
+  window.familyVault = {
+    load:name => Promise.resolve(book.data[name]),
+    // Пока снимок расшифровывается, его место уже занято, и страница не прыгает.
+    src:(name,w,h) => ready.has(name) ? `src="${ready.get(name)}"` :
+      `data-sealed="${name}" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='${+w}' height='${+h}'/%3E"`,
+    href:name => ready.has(name) ? `href="${ready.get(name)}"` : `data-sealed="${name}"`
+  };
+  new MutationObserver(rows => rows.forEach(r => r.addedNodes.forEach(n => {
+    if (n.nodeType !== 1) return;
+    if (n.dataset?.sealed) watch(n);
+    n.querySelectorAll('[data-sealed]').forEach(watch);
+  }))).observe(document.documentElement, {childList:true, subtree:true});
+  const page = new DOMParser().parseFromString(book.page, 'text/html');
+  const scripts = [...page.querySelectorAll('script')];
+  scripts.forEach(s => s.remove());
+  document.querySelector('style[data-login]').remove();
+  page.querySelectorAll('head style').forEach(s => document.head.append(document.importNode(s, true)));
+  document.body.replaceChildren(...[...page.body.childNodes].map(n => document.importNode(n, true)));
+  scrollTo(0,0);
+  el('leave')?.addEventListener('click', () => {
+    try {localStorage.removeItem(KEY)} catch {}
+    location.replace(location.pathname);
+  });
+  for (const s of scripts) {
+    const live = document.createElement('script');
+    if (s.type) live.type = s.type;
+    live.textContent = s.textContent;
+    document.body.append(live);
+  }
+}
+const say = e => {
+  el('problem').textContent = e.message === 'word' ? 'Пароль не подошёл. Проверьте, все ли слова и цифры на месте.' :
+    e.message === 'net' || e instanceof TypeError ? 'Альбом не загрузился. Проверьте интернет и попробуйте ещё раз.' :
+    'Этот браузер не смог открыть альбом. Откройте ссылку в Safari или Chrome.';
+};
+const busy = on => {el('open').disabled = on; el('open').textContent = on ? 'Открываю…' : 'Открыть альбом'};
+el('login').addEventListener('submit', async e => {
+  e.preventDefault();
+  el('problem').textContent = '';
+  busy(true);
+  try {
+    const keep = el('keep').checked, raw = await derive(el('word').value);
+    await enter(raw);
+    if (keep) try {localStorage.setItem(KEY, text(raw))} catch {}
+  } catch (problem) {console.warn(problem.message); busy(false); say(problem)}
+});
+let known;
+try {known = localStorage.getItem(KEY)} catch {}
+if (known) {
+  busy(true);
+  enter(bytes(known)).catch(problem => {
+    busy(false);
+    if (problem.message !== 'word') return say(problem);
+    try {localStorage.removeItem(KEY)} catch {}
+    el('problem').textContent = 'Пароль поменяли. Введите новый.';
+  });
+}
+})();
+</script>
+</body>
+</html>
